@@ -1,0 +1,17 @@
+{
+  "name": "早睡健康值",
+  "short_name": "早睡健康值",
+  "description": "导入睡眠截图自动识别入睡时间，早睡加绿色健康值，熬夜扣红色血量",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

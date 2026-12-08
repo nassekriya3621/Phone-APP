@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+sleep-health-app/node_modules/
+sleep-health-app/dist/
+sleep-health-app/android/.gradle/
+sleep-health-app/android/app/build/
+sleep-health-app/android/build/
+sleep-health-app/android/local.properties
