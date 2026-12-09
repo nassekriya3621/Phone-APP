@@ -166,7 +166,20 @@ export async function recognizeSleepScreenshot(
   onProgress?: (progress: number) => void,
 ): Promise<ParsedSleepResult | null> {
   const imageSource = await preprocessImageForOcr(file);
+  const baseUrl =
+    typeof window !== 'undefined'
+      ? new URL('./tesseract/', window.location.href).href
+      : undefined;
+
   const worker = await createWorker('eng', 1, {
+    ...(baseUrl
+      ? {
+          workerPath: `${baseUrl}worker.min.js`,
+          corePath: baseUrl,
+          langPath: baseUrl,
+          workerBlobURL: false,
+        }
+      : {}),
     logger: (m) => {
       if (m.status === 'recognizing text' && typeof m.progress === 'number') {
         onProgress?.(Math.round(m.progress * 100));

@@ -11,6 +11,22 @@ export interface SleepRecord {
 }
 
 const STORAGE_KEY = 'sleep_health_records_v1';
+const MINUTE_STEP_KEY = 'sleep_health_minute_step_v1';
+
+export type MinuteStep = 1 | 10;
+
+export function loadMinuteStep(): MinuteStep {
+  try {
+    const raw = localStorage.getItem(MINUTE_STEP_KEY);
+    return raw === '10' ? 10 : 1;
+  } catch {
+    return 1;
+  }
+}
+
+export function saveMinuteStep(step: MinuteStep): void {
+  localStorage.setItem(MINUTE_STEP_KEY, String(step));
+}
 
 export function getTodayDateString(): string {
   const now = new Date();
@@ -59,7 +75,15 @@ export interface HealthStats {
   earlyStreak: number;
 }
 
-export function computeStats(records: SleepRecord[]): HealthStats {
+function diffCalendarDays(laterDate: string, earlierDate: string): number {
+  const [y1, m1, d1] = laterDate.split('-').map(Number);
+  const [y2, m2, d2] = earlierDate.split('-').map(Number);
+  const t1 = Date.UTC(y1, m1 - 1, d1);
+  const t2 = Date.UTC(y2, m2 - 1, d2);
+  return Math.round((t1 - t2) / 86_400_000);
+}
+
+export function computeStats(records: SleepRecord[], todayStr = getTodayDateString()): HealthStats {
   let totalHealth = 0;
   let totalGained = 0;
   let totalLost = 0;
@@ -77,13 +101,33 @@ export function computeStats(records: SleepRecord[]): HealthStats {
     }
   }
 
-  const sorted = [...records].sort((a, b) => b.date.localeCompare(a.date));
+  // 真正的连续自然日连胜：从今天或昨天开始往前连续每天都早睡（中间漏记或熬夜即中断）
+  const byDate = new Map<string, SleepRecord>();
+  for (const r of records) {
+    byDate.set(r.date, r);
+  }
+
+  const sortedDates = [...byDate.keys()].sort((a, b) => b.localeCompare(a));
   let earlyStreak = 0;
-  for (const r of sorted) {
-    if (r.delta > 0) {
-      earlyStreak += 1;
-    } else {
-      break;
+
+  if (sortedDates.length > 0) {
+    const latestDate = sortedDates[0];
+    const gapFromToday = diffCalendarDays(todayStr, latestDate);
+
+    // 仅当最近一次打卡在今天或昨天（且早睡加分）时，连胜有效
+    if (gapFromToday >= 0 && gapFromToday <= 1) {
+      let expectedDate = latestDate;
+      for (const date of sortedDates) {
+        const gap = diffCalendarDays(expectedDate, date);
+        if (gap !== 0) break;
+        const rec = byDate.get(date);
+        if (!rec || rec.delta <= 0) break;
+        earlyStreak += 1;
+        // 往前推 1 天
+        const [y, m, d] = date.split('-').map(Number);
+        const prev = new Date(Date.UTC(y, m - 1, d - 1));
+        expectedDate = `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, '0')}-${String(prev.getUTCDate()).padStart(2, '0')}`;
+      }
     }
   }
 

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Soft outer glow circle -->
+    <path
+        android:fillColor="#33FFFFFF"
+        android:pathData="M54,26 A28,28 0 1,1 53.99,26 Z" />
+    <!-- Center sun circle -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,42 A12,12 0 1,1 53.99,42 Z" />
+    <!-- 8 crisp sun rays -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:pathData="M54,30 L54,36 M54,72 L54,78 M30,54 L36,54 M72,54 L78,54 M37.03,37.03 L41.27,41.27 M66.73,66.73 L70.97,70.97 M70.97,37.03 L66.73,41.27 M41.27,66.73 L37.03,70.97" />
+</vector>

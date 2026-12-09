@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
@@ -10,6 +10,8 @@ import {
   Loader2,
   Minus,
   Plus,
+  RotateCcw,
+  Settings,
   Sun,
   Trash2,
   TrendingUp,
@@ -23,13 +25,17 @@ import {
 } from './lib/sleepScore';
 import { ParsedSleepResult, recognizeSleepScreenshot } from './lib/sleepOcr';
 import {
+  MinuteStep,
   SleepRecord,
   computeStats,
   deleteRecord,
   getTodayDateString,
+  loadMinuteStep,
   loadRecords,
+  saveMinuteStep,
   upsertRecord,
 } from './lib/storage';
+import SoftTimePicker from './components/SoftTimePicker';
 
 interface OcrDraft {
   date: string;
@@ -63,9 +69,41 @@ function shiftTimeByMinutes(timeStr: string, deltaMinutes: number): string {
 export default function App() {
   const [records, setRecords] = useState<SleepRecord[]>(() => loadRecords());
 
-  // 首页直接手动打卡状态（优先）
+  // 首页直接手动打卡状态（优先），默认记住上次入睡时间
+  const [todayStr, setTodayStr] = useState<string>(() => getTodayDateString());
   const [manualDate, setManualDate] = useState<string>(() => getTodayDateString());
-  const [manualBedtime, setManualBedtime] = useState<string>('22:30');
+  const [manualBedtime, setManualBedtime] = useState<string>(() => {
+    const existing = loadRecords();
+    return existing[0]?.bedtime ?? '22:30';
+  });
+
+  // 跨天或从手机后台切回前台时，自动把日期更新为今天
+  useEffect(() => {
+    const syncToday = () => {
+      const latestToday = getTodayDateString();
+      setTodayStr((prevToday) => {
+        if (latestToday !== prevToday) {
+          setManualDate((prevManual) => (prevManual === prevToday ? latestToday : prevManual));
+          return latestToday;
+        }
+        return prevToday;
+      });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncToday();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', syncToday);
+    const timer = window.setInterval(syncToday, 60_000);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', syncToday);
+      window.clearInterval(timer);
+    };
+  }, []);
 
   // 图片导入状态（次要）
   const [isScanning, setIsScanning] = useState(false);
@@ -73,12 +111,55 @@ export default function App() {
   const [ocrDraft, setOcrDraft] = useState<OcrDraft | null>(null);
 
   const [showRules, setShowRules] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [minuteStep, setMinuteStep] = useState<MinuteStep>(() => loadMinuteStep());
+  const [timePickerTarget, setTimePickerTarget] = useState<'manual' | 'ocrBed' | 'ocrWake' | null>(
+    null,
+  );
   const [floatingDelta, setFloatingDelta] = useState<{ key: number; delta: number } | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [undoRecord, setUndoRecord] = useState<SleepRecord | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const undoTimerRef = useRef<number | null>(null);
+  const deleteConfirmTimerRef = useRef<number | null>(null);
+  const modalPushedRef = useRef(false);
 
-  const stats = useMemo(() => computeStats(records), [records]);
-  const todayStr = getTodayDateString();
+  const anyModalOpen = timePickerTarget !== null || ocrDraft !== null || showRules || showSettings;
+
+  // 安卓物理返回键 / 浏览器返回时，优先关闭当前弹窗而不是直接退出 App
+  useEffect(() => {
+    if (anyModalOpen && !modalPushedRef.current) {
+      window.history.pushState({ sleepModal: true }, '');
+      modalPushedRef.current = true;
+    } else if (!anyModalOpen && modalPushedRef.current) {
+      modalPushedRef.current = false;
+      if (window.history.state?.sleepModal) {
+        window.history.back();
+      }
+    }
+  }, [anyModalOpen]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      if (timePickerTarget !== null) {
+        setTimePickerTarget(null);
+      } else if (ocrDraft !== null) {
+        if (ocrDraft.previewUrl) URL.revokeObjectURL(ocrDraft.previewUrl);
+        setOcrDraft(null);
+      } else if (showRules) {
+        setShowRules(false);
+      } else if (showSettings) {
+        setShowSettings(false);
+      }
+      modalPushedRef.current = false;
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [timePickerTarget, ocrDraft, showRules, showSettings]);
+
+  const stats = useMemo(() => computeStats(records, todayStr), [records, todayStr]);
   const hasTodayRecord = useMemo(
     () => records.some((r) => r.date === todayStr),
     [records, todayStr],
@@ -114,6 +195,11 @@ export default function App() {
   const recent7 = useMemo(() => {
     return [...records].slice(0, 7).reverse();
   }, [records]);
+
+  const handleChangeMinuteStep = (step: MinuteStep) => {
+    setMinuteStep(step);
+    saveMinuteStep(step);
+  };
 
   const handleManualSave = () => {
     if (!manualScore) return;
@@ -201,12 +287,35 @@ export default function App() {
     };
 
     setRecords(upsertRecord(newRecord));
+    setManualBedtime(ocrScore.bedtime);
     setFloatingDelta({ key: Date.now(), delta: ocrScore.delta });
     closeOcrDraft();
   };
 
-  const handleDelete = (id: string) => {
-    setRecords(deleteRecord(id));
+  const handleRequestDelete = (record: SleepRecord) => {
+    if (pendingDeleteId !== record.id) {
+      setPendingDeleteId(record.id);
+      if (deleteConfirmTimerRef.current) window.clearTimeout(deleteConfirmTimerRef.current);
+      deleteConfirmTimerRef.current = window.setTimeout(() => {
+        setPendingDeleteId((curr) => (curr === record.id ? null : curr));
+      }, 3000);
+      return;
+    }
+
+    setPendingDeleteId(null);
+    setRecords(deleteRecord(record.id));
+    setUndoRecord(record);
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoRecord(null);
+    }, 5000);
+  };
+
+  const handleUndoDelete = () => {
+    if (!undoRecord) return;
+    setRecords(upsertRecord(undoRecord));
+    setUndoRecord(null);
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
   };
 
   const healthColorClass =
@@ -237,14 +346,24 @@ export default function App() {
               <p className="text-xs text-slate-500">早睡攒金币 · 熬夜扣血量</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowRules(true)}
-            className="flex items-center gap-1 rounded-full bg-white border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 shadow-xs active:scale-95 transition"
-          >
-            <HelpCircle className="h-3.5 w-3.5 text-emerald-500" />
-            计分规则
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowRules(true)}
+              className="flex items-center gap-1 rounded-full bg-white border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 shadow-xs active:scale-95 transition"
+            >
+              <HelpCircle className="h-3.5 w-3.5 text-emerald-500" />
+              计分规则
+            </button>
+            <button
+              type="button"
+              aria-label="设置"
+              onClick={() => setShowSettings(true)}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-white border border-slate-200 text-slate-600 shadow-xs active:scale-95 transition"
+            >
+              <Settings className="h-4 w-4 text-slate-500" />
+            </button>
+          </div>
         </header>
 
         {/* Hero Health Balance Card */}
@@ -323,9 +442,11 @@ export default function App() {
         {/* Primary Card: Fast Manual Sleep Entry */}
         <section className="rounded-3xl bg-white border border-slate-200/80 p-4 shadow-sm mb-4">
           <div className="flex items-center justify-between mb-3">
-            <div>
+            <div className="flex items-center gap-2">
               <h2 className="text-sm font-bold text-slate-900">快速记录入睡时间</h2>
-              <p className="text-[11px] text-slate-400">点选常用时间或微调，一键入账</p>
+              <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-600">
+                {manualDate === todayStr ? '昨晚' : '补录'}
+              </span>
             </div>
             <input
               type="date"
@@ -346,16 +467,17 @@ export default function App() {
               <span className="text-[10px] font-semibold">10分</span>
             </button>
 
-            <div className="flex flex-col items-center flex-1">
-              <input
-                type="time"
-                value={manualBedtime}
-                onChange={(e) => setManualBedtime(e.target.value)}
-                className="bg-transparent text-center text-3xl font-black tracking-tight text-slate-900 outline-none tabular-nums"
-              />
+            <button
+              type="button"
+              onClick={() => setTimePickerTarget('manual')}
+              className="flex flex-col items-center flex-1 rounded-2xl py-1 hover:bg-white/70 active:scale-[0.98] transition-all duration-200"
+            >
+              <span className="text-3xl font-black tracking-tight text-slate-900 tabular-nums">
+                {manualBedtime}
+              </span>
               {manualScore && (
                 <span
-                  className={`mt-0.5 text-xs font-bold ${
+                  className={`mt-0.5 text-xs font-bold transition-colors duration-300 ${
                     manualScore.delta > 0
                       ? 'text-emerald-600'
                       : manualScore.delta < 0
@@ -371,7 +493,7 @@ export default function App() {
                       : '0 分'}
                 </span>
               )}
-            </div>
+            </button>
 
             <button
               type="button"
@@ -388,14 +510,13 @@ export default function App() {
             {QUICK_BEDTIMES.map((t) => {
               const s = calculateSleepScore(t);
               const selected = manualBedtime === t;
-              const isGain = s.delta > 0;
               const isLoss = s.delta < 0;
               return (
                 <button
                   key={t}
                   type="button"
                   onClick={() => setManualBedtime(t)}
-                  className={`rounded-xl py-2 px-1 text-center border transition active:scale-95 ${
+                  className={`rounded-xl py-2.5 px-1 text-center border transition active:scale-95 ${
                     selected
                       ? isLoss
                         ? 'bg-rose-500 border-rose-500 text-white shadow-sm'
@@ -403,20 +524,7 @@ export default function App() {
                       : 'bg-slate-50 border-slate-200/70 text-slate-700 hover:bg-slate-100'
                   }`}
                 >
-                  <div className="text-xs font-bold tabular-nums">{t}</div>
-                  <div
-                    className={`text-[10px] font-semibold tabular-nums ${
-                      selected
-                        ? 'text-white/90'
-                        : isGain
-                          ? 'text-emerald-600'
-                          : isLoss
-                            ? 'text-rose-500'
-                            : 'text-slate-400'
-                    }`}
-                  >
-                    {s.delta > 0 ? `+${s.delta}` : s.delta}
-                  </div>
+                  <div className="text-sm font-bold tabular-nums">{t}</div>
                 </button>
               );
             })}
@@ -479,7 +587,6 @@ export default function App() {
                 <TrendingUp className="h-4 w-4 text-emerald-500" />
                 近期入睡结算
               </h2>
-              <span className="text-[11px] text-slate-400">绿增红扣</span>
             </div>
 
             <div className="grid grid-cols-7 gap-1.5 items-end h-28 pt-2">
@@ -597,10 +704,14 @@ export default function App() {
                       <button
                         type="button"
                         aria-label="删除记录"
-                        onClick={() => handleDelete(r.id)}
-                        className="rounded-lg p-1.5 text-slate-300 hover:bg-rose-50 hover:text-rose-500 transition"
+                        onClick={() => handleRequestDelete(r)}
+                        className={`rounded-xl transition-all duration-200 ${
+                          pendingDeleteId === r.id
+                            ? 'bg-rose-500 px-2.5 py-1 text-xs font-bold text-white shadow-xs'
+                            : 'p-1.5 text-slate-300 hover:bg-rose-50 hover:text-rose-500'
+                        }`}
                       >
-                        <Trash2 className="h-4 w-4" />
+                        {pendingDeleteId === r.id ? '确认删除' : <Trash2 className="h-4 w-4" />}
                       </button>
                     </div>
                   </div>
@@ -613,8 +724,8 @@ export default function App() {
 
       {/* Confirmation Modal after OCR */}
       {ocrDraft && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-xs p-3">
-          <div className="w-full max-w-md rounded-3xl bg-white border border-slate-200 p-5 shadow-2xl max-h-[92vh] overflow-y-auto">
+        <div className="animate-fade-in fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/35 backdrop-blur-xs p-3">
+          <div className="animate-sheet-up w-full max-w-md rounded-[28px] bg-white border border-slate-100 p-5 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-slate-900">确认截图识别结果</h3>
               <button
@@ -666,21 +777,23 @@ export default function App() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs text-slate-500 mb-1">入睡时间（计分依据）</label>
-                  <input
-                    type="time"
-                    value={ocrDraft.bedtime}
-                    onChange={(e) => setOcrDraft({ ...ocrDraft, bedtime: e.target.value })}
-                    className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-base font-bold text-slate-900 outline-none focus:border-emerald-500"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => setTimePickerTarget('ocrBed')}
+                    className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-left text-base font-bold text-slate-900 tabular-nums active:scale-[0.98] transition"
+                  >
+                    {ocrDraft.bedtime}
+                  </button>
                 </div>
                 <div>
                   <label className="block text-xs text-slate-500 mb-1">起床时间（选填）</label>
-                  <input
-                    type="time"
-                    value={ocrDraft.wakeTime}
-                    onChange={(e) => setOcrDraft({ ...ocrDraft, wakeTime: e.target.value })}
-                    className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-base text-slate-700 outline-none focus:border-emerald-500"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => setTimePickerTarget('ocrWake')}
+                    className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-left text-base text-slate-700 tabular-nums active:scale-[0.98] transition"
+                  >
+                    {ocrDraft.wakeTime || '点击选择'}
+                  </button>
                 </div>
               </div>
             </div>
@@ -738,8 +851,14 @@ export default function App() {
 
       {/* Rules Modal */}
       {showRules && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-xs p-3">
-          <div className="w-full max-w-md rounded-3xl bg-white border border-slate-200 p-5 shadow-2xl">
+        <div
+          onClick={() => setShowRules(false)}
+          className="animate-fade-in fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/35 backdrop-blur-xs p-3"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="animate-sheet-up w-full max-w-md rounded-[28px] bg-white border border-slate-100 p-5 shadow-2xl"
+          >
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-base font-bold text-slate-900">计分规则（合并结算）</h3>
               <button
@@ -791,6 +910,109 @@ export default function App() {
           </div>
         </div>
       )}
+      {/* Settings Modal */}
+      {showSettings && (
+        <div
+          onClick={() => setShowSettings(false)}
+          className="animate-fade-in fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/35 backdrop-blur-xs p-3"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="animate-sheet-up w-full max-w-md rounded-[28px] bg-white border border-slate-100 p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-base font-bold text-slate-900">偏好设置</h3>
+              <button
+                type="button"
+                onClick={() => setShowSettings(false)}
+                className="rounded-full p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-slate-50 border border-slate-200/70 p-3.5 mb-4">
+              <div className="text-sm font-semibold text-slate-800 mb-2.5">时间滚轮刻度</div>
+              <div className="grid grid-cols-2 gap-2 rounded-xl bg-white p-1 border border-slate-200/70">
+                <button
+                  type="button"
+                  onClick={() => handleChangeMinuteStep(1)}
+                  className={`rounded-lg py-2.5 text-xs font-bold transition-all duration-200 ${
+                    minuteStep === 1
+                      ? 'bg-emerald-500 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  1 分钟 / 格（精细）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleChangeMinuteStep(10)}
+                  className={`rounded-lg py-2.5 text-xs font-bold transition-all duration-200 ${
+                    minuteStep === 10
+                      ? 'bg-emerald-500 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  10 分钟 / 格（快捷）
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowSettings(false)}
+              className="w-full rounded-2xl bg-slate-100 py-3 text-sm font-semibold text-slate-700 active:scale-[0.98] transition"
+            >
+              完成
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Undo Delete Toast */}
+      {undoRecord && (
+        <div className="animate-sheet-up fixed inset-x-0 bottom-5 z-40 mx-auto flex max-w-md items-center justify-between px-4">
+          <div className="flex w-full items-center justify-between rounded-2xl bg-slate-900/95 px-4 py-3 text-sm text-white shadow-xl">
+            <span className="text-xs text-slate-200">
+              已删除 {undoRecord.date}（{undoRecord.bedtime}）记录
+            </span>
+            <button
+              type="button"
+              onClick={handleUndoDelete}
+              className="flex items-center gap-1 rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-bold text-white active:scale-95 transition"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              撤销
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Soft Custom Time Picker */}
+      <SoftTimePicker
+        open={timePickerTarget !== null}
+        value={
+          timePickerTarget === 'ocrBed'
+            ? ocrDraft?.bedtime || '23:00'
+            : timePickerTarget === 'ocrWake'
+              ? ocrDraft?.wakeTime || '07:00'
+              : manualBedtime
+        }
+        title={timePickerTarget === 'ocrWake' ? '选择起床时间' : '选择入睡时间'}
+        showScorePreview={timePickerTarget !== 'ocrWake'}
+        minuteStep={minuteStep}
+        onConfirm={(val) => {
+          if (timePickerTarget === 'manual') {
+            setManualBedtime(val);
+          } else if (timePickerTarget === 'ocrBed' && ocrDraft) {
+            setOcrDraft({ ...ocrDraft, bedtime: val });
+          } else if (timePickerTarget === 'ocrWake' && ocrDraft) {
+            setOcrDraft({ ...ocrDraft, wakeTime: val });
+          }
+        }}
+        onClose={() => setTimePickerTarget(null)}
+      />
     </div>
   );
 }
