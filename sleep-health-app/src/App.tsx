@@ -342,7 +342,7 @@ export default function App() {
               <Sun className="h-5 w-5 text-white" />
             </div>
             <div>
-              <h1 className="text-lg font-extrabold tracking-tight text-slate-900">早睡健康值</h1>
+              <h1 className="text-lg font-extrabold tracking-tight text-slate-900">健康生活</h1>
               <p className="text-xs text-slate-500">早睡攒金币 · 熬夜扣血量</p>
             </div>
           </div>
