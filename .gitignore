@@ -8,3 +8,9 @@ sleep-health-app/android/.gradle/
 sleep-health-app/android/app/build/
 sleep-health-app/android/build/
 sleep-health-app/android/local.properties
+trade-strategy-app/node_modules/
+trade-strategy-app/dist/
+trade-strategy-app/android/.gradle/
+trade-strategy-app/android/app/build/
+trade-strategy-app/android/build/
+trade-strategy-app/android/local.properties

@@ -1,0 +1,59 @@
+name: Build Trade Strategy APK
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'trade-strategy-app/**'
+      - '.github/workflows/build-strategy-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-strategy-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies and build web bundle
+        working-directory: trade-strategy-app
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+          npx cap sync android
+
+      - name: Build Debug APK
+        working-directory: trade-strategy-app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/trade-strategy-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: trade-strategy-debug-apk
+          path: trade-strategy-app/android/app/build/outputs/apk/debug/trade-strategy-debug.apk
+
+      - name: Publish direct-download APK to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: strategy-latest
+          name: 交易策 最新安装包
+          body: 手机浏览器直接点击下方 trade-strategy-debug.apk 即可免解压下载安装。
+          files: trade-strategy-app/android/app/build/outputs/apk/debug/trade-strategy-debug.apk
